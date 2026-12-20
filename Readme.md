@@ -1,5 +1,7 @@
 # React-EXE
 
+[![CI](https://github.com/vgulerianb/react-exe/actions/workflows/ci.yml/badge.svg)](https://github.com/vgulerianb/react-exe/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/react-exe)](https://www.npmjs.com/package/react-exe) [![license](https://img.shields.io/npm/l/react-exe)](./LICENSE)
+
 Execute React components on the fly with external dependencies, custom styling, and TypeScript support. Perfect for creating live code previews, documentation, or interactive code playgrounds.
 
 <img width="1512" alt="Screenshot 2025-02-26 at 00 23 34" src="https://github.com/user-attachments/assets/bc690e07-3b7a-4719-8547-f21e08f50b65" />
