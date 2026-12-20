@@ -21,9 +21,31 @@ import {
   preconnectCDN,
   resolvePackages,
 } from "./utils/cdn-resolver";
-import type { CodeExecutorProps, CodeFile } from "./types";
+import {
+  CodeExecutorError,
+  type CodeExecutorErrorKind,
+  type CodeExecutorProps,
+  type CodeExecutorSize,
+  type CodeFile,
+} from "./types";
+import {
+  classifyInstantiateError,
+  createDebouncer,
+  createStableComponent,
+  measureContentSize,
+  shouldNotifyReady,
+  sizeChanged,
+  toExecutorError,
+} from "./utils/contract";
 
-export type { CodeExecutorConfig, CodeExecutorProps, CodeFile } from "./types";
+export type {
+  CodeExecutorConfig,
+  CodeExecutorErrorKind,
+  CodeExecutorProps,
+  CodeExecutorSize,
+  CodeFile,
+} from "./types";
+export { CodeExecutorError };
 
 // Heuristic speed bumps, not a security boundary.
 const defaultSecurityPatterns = [
@@ -42,19 +64,14 @@ const EMPTY_DEPENDENCIES: Record<string, any> = {};
 
 type RunState =
   | { status: "loading"; fetchingPackages: boolean }
-  | { status: "ready"; Component: React.ComponentType; runId: number }
-  | { status: "error"; error: string; forbiddenPatterns: boolean };
+  | { status: "ready"; Component: React.ComponentType<any>; runId: number }
+  | { status: "error"; error: CodeExecutorError };
 
 type Compiled =
   | { project: CompiledProject }
-  | { error: string; forbiddenPatterns: boolean };
+  | { error: CodeExecutorError };
 
 let runCounter = 0;
-
-const toError = (error: unknown) =>
-  error instanceof Error
-    ? error
-    : new Error((error as Error)?.message ?? String(error));
 
 const toFiles = (code: string | CodeFile[]): CodeFile[] =>
   Array.isArray(code)
@@ -106,11 +123,13 @@ const findSecurityViolation = (files: CodeFile[], patterns: RegExp[]) => {
 // Tailwind is injected after load (see `loadSandboxTailwind`) so it downloads
 // in parallel with CDN packages instead of delaying the iframe's load event.
 // The attribute still changes the srcdoc, so toggling Tailwind off reloads.
-const buildSandboxSrcDoc = (enableTailwind: boolean) =>
+const buildSandboxSrcDoc = (enableTailwind: boolean, autoHeight: boolean) =>
   `<!DOCTYPE html><html${enableTailwind ? " data-tailwind" : ""}><head><meta charset="utf-8">` +
   getSandboxImportMapScript() +
   `<style>body{margin:0;background:transparent;font-family:system-ui;color:#0f172a;}` +
-  `#${SANDBOX_ROOT_ID}{min-height:100vh;}</style></head>` +
+  // With autoHeight the root must shrink-wrap content, or measuring it would
+  // just report the iframe's own height back.
+  `#${SANDBOX_ROOT_ID}{min-height:${autoHeight ? "0" : "100vh"};}</style></head>` +
   `<body><div id="${SANDBOX_ROOT_ID}"></div></body></html>`;
 
 const TAILWIND_TIMEOUT_MS = 5000;
@@ -189,6 +208,9 @@ const loadingMessage = (
 export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   code,
   config = {},
+  props: componentProps,
+  onReady: onReadyProp,
+  onResize: onResizeProp,
 }) => {
   const {
     containerClassName,
@@ -196,10 +218,16 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     errorClassName,
     errorStyle,
     onError,
+    renderError,
     enableTailwind = false,
     autoResolvePackage = true,
     sandbox = true,
+    debounceMs = 300,
+    preserveState = false,
   } = config;
+  const onReady = onReadyProp ?? config.onReady;
+  const onResize = onResizeProp ?? config.onResize;
+  const autoHeight = config.autoHeight ?? !!onResize;
 
   // Inline config objects are new on every render; only re-run on real changes.
   const files = useStableValue(useMemo(() => toFiles(code), [code]), sameFiles);
@@ -214,6 +242,24 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
 
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  const onResizeRef = useRef(onResize);
+  onResizeRef.current = onResize;
+
+  // Debounce code edits (issue #5): first render is immediate, later changes
+  // wait for a pause in typing. Props updates are never debounced.
+  const [debouncedFiles, setDebouncedFiles] = useState(files);
+  const debouncerRef = useRef<ReturnType<typeof createDebouncer<CodeFile[]>> | null>(null);
+  useEffect(() => {
+    if (files === debouncedFiles) return;
+    debouncerRef.current?.cancel();
+    const debouncer = createDebouncer<CodeFile[]>(debounceMs, setDebouncedFiles);
+    debouncerRef.current = debouncer;
+    debouncer.schedule(files);
+    return () => debouncer.cancel();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files, debounceMs]);
 
   const [bypassedFiles, setBypassedFiles] = useState<CodeFile[] | null>(null);
   const [state, setState] = useState<RunState>({
@@ -227,39 +273,44 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   const [sandboxDocument, setSandboxDocument] = useState<Document | null>(null);
 
   const sandboxSrcDoc = useMemo(
-    () => buildSandboxSrcDoc(enableTailwind),
-    [enableTailwind]
+    () => buildSandboxSrcDoc(enableTailwind, autoHeight),
+    [enableTailwind, autoHeight]
   );
 
   const compiled = useMemo<Compiled | null>(() => {
     // Nothing executes during SSR, so skip compiling there.
     if (typeof document === "undefined") return null;
     const violation =
-      bypassedFiles === files
+      bypassedFiles === debouncedFiles
         ? null
-        : findSecurityViolation(files, securityPatterns);
-    if (violation) return { error: violation, forbiddenPatterns: true };
-    try {
-      return { project: compileProject(files) };
-    } catch (error) {
-      return { error: toError(error).message, forbiddenPatterns: false };
+        : findSecurityViolation(debouncedFiles, securityPatterns);
+    if (violation) {
+      return { error: new CodeExecutorError("security", violation) };
     }
-  }, [files, securityPatterns, bypassedFiles]);
+    try {
+      return { project: compileProject(debouncedFiles) };
+    } catch (error) {
+      return { error: toExecutorError(error, "compile") };
+    }
+  }, [debouncedFiles, securityPatterns, bypassedFiles]);
 
-  const reportError = useCallback((error: unknown, forbiddenPatterns = false) => {
-    const err = toError(error);
-    setState({ status: "error", error: err.message, forbiddenPatterns });
-    onErrorRef.current?.(err);
-  }, []);
+  const reportError = useCallback(
+    (error: unknown, kind: CodeExecutorErrorKind = "runtime") => {
+      const err = toExecutorError(error, kind);
+      setState({ status: "error", error: err });
+      onErrorRef.current?.(err);
+    },
+    []
+  );
 
   const handleRenderError = useCallback(
-    (error: Error) => reportError(error),
+    (error: Error) => reportError(error, "runtime"),
     [reportError]
   );
 
   useEffect(() => {
     if (compiled && "error" in compiled) {
-      reportError(compiled.error, compiled.forbiddenPatterns);
+      reportError(compiled.error, compiled.error.kind);
     }
   }, [compiled, reportError]);
 
@@ -287,7 +338,8 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
       reportError(
         `Module not found: ${missing.join(", ")}. Provide ${
           missing.length > 1 ? "them" : "it"
-        } in config.dependencies or enable autoResolvePackage.`
+        } in config.dependencies or enable autoResolvePackage.`,
+        "import"
       );
       return;
     }
@@ -309,7 +361,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
         const Component = getEntryComponent(instance.exports, entryFileName, React);
         setState({ status: "ready", Component, runId: ++runCounter });
       } catch (error) {
-        reportError(error);
+        reportError(classifyInstantiateError(error));
       }
     };
 
@@ -327,7 +379,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
       ]).then(
         ([packages]) => run(packages),
         (error) => {
-          if (!cancelled) reportError(error);
+          if (!cancelled) reportError(error, "import");
         }
       );
     }
@@ -378,6 +430,38 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     }
   }, [sandbox, handleSandboxLoad]);
 
+  // preserveState: render through a component type whose identity never
+  // changes, so hook state survives code edits (see createStableComponent).
+  const stableRef = useRef<ReturnType<typeof createStableComponent> | null>(null);
+  if (!stableRef.current) stableRef.current = createStableComponent();
+  const stable = stableRef.current;
+  if (state.status === "ready") stable.setLatest(state.Component);
+
+  const artifact =
+    state.status === "ready" ? (
+      <ErrorBoundary
+        key={preserveState ? "preserve" : state.runId}
+        resetKey={state.runId}
+        onError={handleRenderError}
+        fallback={null}
+      >
+        {preserveState ? (
+          <stable.Component {...componentProps} />
+        ) : (
+          <state.Component {...componentProps} />
+        )}
+      </ErrorBoundary>
+    ) : null;
+
+  // onReady: once per successful run, after the artifact has rendered.
+  const lastReadyRunIdRef = useRef(0);
+  useEffect(() => {
+    if (state.status !== "ready") return;
+    if (!shouldNotifyReady(lastReadyRunIdRef.current, state.runId)) return;
+    lastReadyRunIdRef.current = state.runId;
+    onReadyRef.current?.();
+  }, [state]);
+
   // Render into the sandbox with the host's React DOM.
   useEffect(() => {
     if (!sandbox) {
@@ -395,14 +479,11 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
       mountPoint.appendChild(node);
       rootRef.current = { root: createRoot(node), node };
     }
-    rootRef.current.root.render(
-      state.status === "ready" ? (
-        <ErrorBoundary key={state.runId} onError={handleRenderError} fallback={null}>
-          <state.Component />
-        </ErrorBoundary>
-      ) : null
-    );
-  }, [sandbox, sandboxDocument, state, handleRenderError, unmountSandboxRoot]);
+    rootRef.current.root.render(artifact);
+    // `artifact` is rebuilt every render; re-rendering the sandbox root with
+    // it is how props updates reach the artifact without recompiling.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sandbox, sandboxDocument, state, componentProps, preserveState, unmountSandboxRoot]);
 
   useEffect(() => unmountSandboxRoot, [unmountSandboxRoot]);
 
@@ -428,14 +509,44 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     document.head.appendChild(script);
   }, [enableTailwind, sandbox]);
 
+  // Auto-height / onResize: observe the artifact's content and report its
+  // size; with autoHeight the iframe/container follows the content height.
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [contentHeight, setContentHeight] = useState<number | null>(null);
+  const lastSizeRef = useRef<CodeExecutorSize | null>(null);
+  const wantsResize = autoHeight || !!onResize;
+  useEffect(() => {
+    if (!wantsResize || typeof ResizeObserver === "undefined") return;
+    const target = sandbox
+      ? sandboxDocument?.getElementById(SANDBOX_ROOT_ID)
+      : containerRef.current;
+    if (!target) return;
+    const measure = () => {
+      const size = measureContentSize(target as HTMLElement);
+      if (size.height === 0) return;
+      if (!sizeChanged(lastSizeRef.current, size)) return;
+      lastSizeRef.current = size;
+      if (autoHeight) setContentHeight(size.height);
+      onResizeRef.current?.(size);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(target as Element);
+    measure();
+    return () => observer.disconnect();
+  }, [wantsResize, autoHeight, sandbox, sandboxDocument, state]);
+
   const handleBypassSecurity = useCallback(() => {
-    setBypassedFiles(files);
-  }, [files]);
+    setBypassedFiles(debouncedFiles);
+  }, [debouncedFiles]);
 
   const errorDetails = state.status === "error" && (
     <>
-      <pre style={errorTextStyle}>{state.error}</pre>
-      {state.forbiddenPatterns && (
+      {renderError ? (
+        renderError(state.error)
+      ) : (
+        <pre style={errorTextStyle}>{state.error.message}</pre>
+      )}
+      {state.error.kind === "security" && (
         <button
           onClick={handleBypassSecurity}
           style={bypassButtonStyle}
@@ -452,12 +563,13 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   if (sandbox) {
     return (
       <div
+        ref={containerRef}
         className={["code-viewer", containerClassName].filter(Boolean).join(" ")}
         style={{
           position: "relative",
           width: "100%",
-          height: "100%",
-          minHeight: 360,
+          height: autoHeight ? "auto" : "100%",
+          minHeight: autoHeight ? undefined : 360,
           display: "flex",
           flexDirection: "column",
           ...containerStyle,
@@ -471,8 +583,8 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
           onLoad={handleSandboxLoad}
           style={{
             width: "100%",
-            height: "100%",
-            flex: 1,
+            height: autoHeight ? (contentHeight ?? 360) : "100%",
+            flex: autoHeight ? "none" : 1,
             display: "block",
             border: "none",
             backgroundColor: "transparent",
@@ -511,6 +623,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
 
   return (
     <div
+      ref={containerRef}
       className={["code-viewer", containerClassName].filter(Boolean).join(" ")}
       style={containerStyle}
     >
@@ -541,11 +654,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
           {errorDetails}
         </div>
       )}
-      {state.status === "ready" && (
-        <ErrorBoundary key={state.runId} onError={handleRenderError} fallback={null}>
-          <state.Component />
-        </ErrorBoundary>
-      )}
+      {artifact}
     </div>
   );
 };

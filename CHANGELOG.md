@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 (Unreleased) — "Contract"
+
+### Added
+
+- Host props forwarding: `<CodeExecutor props={{ data }} />` renders the artifact with those props; updates re-render without recompiling.
+- `onReady` callback (top-level prop or `config.onReady`), fired once per successful run after mount.
+- Auto-height + `onResize`: content size is measured and reported; the iframe/container follows content height (implied by `onResize`, or set `config.autoHeight`).
+- Structured errors: `onError` now receives a `CodeExecutorError` with `kind: "compile" | "runtime" | "import" | "security"` (still an `Error`), plus a `config.renderError` error slot for custom error UI.
+- `config.debounceMs` (default 300): code edits re-run after a pause in typing; first render stays immediate. Set `0` for the old behaviour.
+- `config.preserveState`: function-component state survives code edits when hook order is stable; class/memo/element exports remount.
+
 ## 1.1.0
 
 ### Fixed
