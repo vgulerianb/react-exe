@@ -4,6 +4,8 @@ interface ErrorBoundaryProps {
   children: React.ReactNode;
   onError?: (error: Error, errorInfo: React.ErrorInfo) => void;
   fallback?: React.ReactNode;
+  /** When this changes, a caught error is cleared so new code can render. */
+  resetKey?: unknown;
 }
 
 interface ErrorBoundaryState {
@@ -28,6 +30,12 @@ class ErrorBoundary extends React.Component<
       hasError: true,
       error,
     };
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, error: null });
+    }
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
