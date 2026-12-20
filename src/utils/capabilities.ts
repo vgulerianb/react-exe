@@ -1,9 +1,11 @@
 import type {
   CapabilityManifest,
   CodeFile,
+  LibraryPolicy,
   ValidationIssue,
   ValidationResult,
 } from "../types";
+import { checkLibraryPolicy } from "./libraries";
 
 /**
  * Capability manifest validation + deny-by-default egress CSP.
@@ -103,6 +105,12 @@ export interface ValidateOptions {
    * declaration). Keys ending in `/*` match sub-paths.
    */
   providedLibraries?: string[];
+  /**
+   * Library pinning/allowlist policy, checked against the same imports.
+   * `allowlist` here intersects with `manifest.libraries` (both must
+   * allow a package); `strict` blocks unpinned CDN libraries.
+   */
+  libraryPolicy?: LibraryPolicy;
 }
 
 /**
@@ -248,6 +256,12 @@ export const validateArtifact = (
     }
     NETWORK_EXPR.lastIndex = 0;
   }
+
+  issues.push(
+    ...checkLibraryPolicy(Array.from(imports), options.libraryPolicy, {
+      providedLibraries: options.providedLibraries,
+    })
+  );
 
   return {
     ok: !issues.some((issue) => issue.severity === "error"),

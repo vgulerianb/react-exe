@@ -5,7 +5,9 @@ import {
   CodeExecutorError,
   type CapabilityManifest,
   type CodeFile,
+  type LibraryPolicy,
 } from "../types";
+import { applyLibraryPin } from "./libraries";
 
 /**
  * Static single-file HTML export.
@@ -39,6 +41,12 @@ export interface ExportToHtmlOptions {
    * but network egress is still denied by default.
    */
   capabilities?: CapabilityManifest;
+  /**
+   * Pin/allowlist CDN library versions in the exported import map.
+   * `strict: true` blocks export when a library has no pinned version
+   * instead of shipping an auto-resolve-latest URL.
+   */
+  libraryPolicy?: LibraryPolicy;
   /** Load Tailwind Play CDN in the exported file (needs network). */
   enableTailwind?: boolean;
   /**
@@ -207,6 +215,7 @@ export const exportToHtml = (
   };
   const validation = validateArtifact(files, manifest, {
     providedLibraries: Object.keys(externalGlobals),
+    libraryPolicy: options.libraryPolicy,
   });
   const blocking = validation.issues.filter(
     (issue) =>
@@ -282,8 +291,12 @@ export const exportToHtml = (
       "react/jsx-runtime": `${REACT_CDN}/jsx-runtime`,
     };
     missing.forEach((specifier) => {
+      const resolved = applyLibraryPin(
+        specifier,
+        options.libraryPolicy?.versions
+      );
       imports[specifier] =
-        `https://esm.sh/${specifier}?external=react,react-dom&target=es2022`;
+        `https://esm.sh/${resolved}?external=react,react-dom&target=es2022`;
     });
     const importMap = inlineJson({ imports });
     const missingJson = inlineJson(missing);

@@ -14,6 +14,7 @@
  *   apply one.
  */
 import { HOST_MODULES } from "./host-modules";
+import { applyLibraryPin } from "./libraries";
 
 const HOST_MODULES_GLOBAL = "__REACT_EXE_HOST_MODULES__";
 
@@ -199,13 +200,15 @@ const getMap = <T>(maps: WeakMap<Document, Map<string, T>>, doc: Document) => {
  */
 export const peekPackages = (
   specifiers: string[],
-  targetWindow: Window = window
+  targetWindow: Window = window,
+  libraryVersions?: Record<string, string>
 ): Record<string, any> | null => {
   const loaded = settled.get(targetWindow.document);
   const packages: Record<string, any> = {};
   for (const specifier of specifiers) {
-    if (!loaded?.has(specifier)) return null;
-    packages[specifier] = loaded.get(specifier);
+    const resolved = applyLibraryPin(specifier, libraryVersions);
+    if (!loaded?.has(resolved)) return null;
+    packages[specifier] = loaded.get(resolved);
   }
   return packages;
 };
@@ -216,28 +219,32 @@ export const peekPackages = (
  */
 export const resolvePackageFromCDN = (
   specifier: string,
-  targetWindow: Window = window
+  targetWindow: Window = window,
+  libraryVersions?: Record<string, string>
 ): Promise<any> => {
   const doc = targetWindow.document;
+  // Host pins decide what actually loads; cache by the resolved
+  // specifier so a pin change never serves a stale version.
+  const resolved = applyLibraryPin(specifier, libraryVersions);
   const cache = getMap(caches, doc);
-  const cached = cache.get(specifier);
+  const cached = cache.get(resolved);
   if (cached) return cached;
 
-  const promise = isCssSpecifier(specifier)
-    ? loadStylesheet(specifier, doc).then(() => ({}))
-    : importModule(primaryUrl(specifier), doc).catch((primaryError) =>
-        importModule(fallbackUrl(specifier), doc).catch((fallbackError) => {
+  const promise = isCssSpecifier(resolved)
+    ? loadStylesheet(resolved, doc).then(() => ({}))
+    : importModule(primaryUrl(resolved), doc).catch((primaryError) =>
+        importModule(fallbackUrl(resolved), doc).catch((fallbackError) => {
           throw new Error(
-            `Could not load "${specifier}" from CDN (${errorMessage(primaryError)}; ` +
+            `Could not load "${resolved}" from CDN (${errorMessage(primaryError)}; ` +
               `fallback: ${errorMessage(fallbackError)})`
           );
         })
       );
 
-  cache.set(specifier, promise);
+  cache.set(resolved, promise);
   promise.then(
-    (value) => getMap(settled, doc).set(specifier, value),
-    () => cache.delete(specifier)
+    (value) => getMap(settled, doc).set(resolved, value),
+    () => cache.delete(resolved)
   );
   return promise;
 };
@@ -245,10 +252,13 @@ export const resolvePackageFromCDN = (
 /** Loads several packages; rejects with every failure listed. */
 export const resolvePackages = async (
   specifiers: string[],
-  targetWindow: Window = window
+  targetWindow: Window = window,
+  libraryVersions?: Record<string, string>
 ): Promise<Record<string, any>> => {
   const results = await Promise.allSettled(
-    specifiers.map((specifier) => resolvePackageFromCDN(specifier, targetWindow))
+    specifiers.map((specifier) =>
+      resolvePackageFromCDN(specifier, targetWindow, libraryVersions)
+    )
   );
   const packages: Record<string, any> = {};
   const failures: string[] = [];
@@ -263,9 +273,10 @@ export const resolvePackages = async (
 /** Pre-loads a package into the cache. */
 export const preloadPackage = async (
   specifier: string,
-  targetWindow?: Window
+  targetWindow?: Window,
+  libraryVersions?: Record<string, string>
 ): Promise<void> => {
-  await resolvePackageFromCDN(specifier, targetWindow);
+  await resolvePackageFromCDN(specifier, targetWindow, libraryVersions);
 };
 
 /** Clears cached CDN modules for the current window. */

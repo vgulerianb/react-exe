@@ -8,6 +8,9 @@
 - Capability manifest (`config.capabilities: { network, libraries }`): deny-by-default egress. Undeclared imports/network calls are blocked pre-flight (`kind: "security"`, not bypassable via "Continue Anyway"), and the sandbox iframe gets a CSP allowing only declared hosts. No manifest = previous behaviour unchanged. Also exported standalone: `validateArtifact()` and `buildCapabilityCsp()`.
 - `config.streaming`: while code streams in, compile/import errors from partial code keep the last good artifact on screen (or `config.renderPlaceholder`); flipping `streaming` off surfaces a genuinely broken final artifact. Security and render-time errors are never suppressed.
 - `CodeExecutorError.bypassable` flag distinguishing viewer-bypassable security-pattern matches from host-declared policy violations.
+- Library pinning/allowlist (`config.libraryPolicy: { versions, allowlist, strict }`): pin CDN packages to host-chosen versions (pins win over artifact-written versions, apply to sub-paths), restrict which packages may load from the CDN, and with `strict: true` block unpinned libraries instead of auto-resolving latest. Works in `exportToHtml` and via `checkLibraryPolicy()` / `validateArtifact(..., { libraryPolicy })`. New validation issue kind: `unpinned-library`.
+- Worker-based compile (`config.compileInWorker`, default `"auto"`): large artifacts compile in a Web Worker (pinned Sucrase from esm.sh) instead of blocking the host UI, with automatic main-thread fallback on any worker failure. Also exported as `compileProjectAsync()`.
+- Release provenance: `publishConfig.provenance`, a staged GitHub release workflow draft (`.github/workflows/release.yml`, needs manual commit — see RELEASING.md), and a single-bump release process (1.1.0 → 1.3.0 for the whole stack).
 
 ## 1.2.0 (Unreleased) — "Contract"
 

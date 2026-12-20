@@ -1205,6 +1205,55 @@ errors are never suppressed.
 />
 ```
 
+### Library pinning & allowlist (production mode)
+
+By default, CDN imports resolve to whatever esm.sh serves as latest —
+fine for a playground, risky in production. `config.libraryPolicy`
+gives the host control:
+
+```tsx
+<CodeExecutor
+  code={code}
+  config={{
+    libraryPolicy: {
+      // Pin package roots to host-chosen versions. Pins win over any
+      // version written in the artifact, and apply to sub-paths
+      // (date-fns/format loads date-fns@3.6.0/format).
+      versions: { "date-fns": "3.6.0", recharts: "2.15.0" },
+      // Optional: only these packages may load from the CDN at all.
+      allowlist: ["date-fns", "recharts", "@radix-ui/*"],
+      // Production mode: block any CDN library without a pin (or an
+      // explicit version in the import) instead of resolving latest.
+      strict: true,
+    },
+  }}
+/>
+```
+
+- Violations are structured `kind: "security"` errors, not bypassable.
+- Modules you pass via `config.dependencies` and `react`/`react-dom`
+  are exempt — you already control those.
+- `allowlist` intersects with `capabilities.libraries` when both are
+  set. The same policy works in `exportToHtml(code, { libraryPolicy })`
+  (pinned import-map URLs; `strict` blocks the export) and standalone
+  via `checkLibraryPolicy(specifiers, policy)` /
+  `validateArtifact(code, manifest, { libraryPolicy })`.
+
+### Worker-based compile
+
+Compiling a large generated artifact can jank the host UI.
+`config.compileInWorker` moves Sucrase compilation to a Web Worker:
+
+- `"auto"` (default): worker only for large inputs (>32 KB of code),
+  main thread otherwise.
+- `true`: always try the worker first. `false`: never.
+- Any worker failure (no Worker support, CSP blocking blob workers,
+  CDN unreachable, timeout) falls back to main-thread compile
+  automatically; compile errors still surface with code frames.
+- The worker loads a pinned Sucrase build from esm.sh on first use,
+  so strict-CSP hosts may prefer `false` (or leave `"auto"` — the
+  fallback covers them).
+
 ## Configuration Options
 
 The `config` prop accepts the following options:
@@ -1265,6 +1314,14 @@ interface CodeExecutorConfig {
   // Declare allowed network hosts + libraries; undeclared egress is
   // blocked pre-flight and by CSP (sandbox/export). Absent = unchanged.
   capabilities?: CapabilityManifest;
+
+  // Pin/allowlist CDN library versions; strict blocks unpinned
+  // libraries instead of auto-resolving latest (production mode)
+  libraryPolicy?: LibraryPolicy;
+
+  // Compile in a Web Worker: "auto" (default, large inputs only),
+  // true (always try), or false (never). Falls back automatically.
+  compileInWorker?: boolean | "auto";
 
   // Code is still streaming in: partial-code errors keep the last good
   // artifact (or renderPlaceholder) instead of showing an error

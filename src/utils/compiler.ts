@@ -178,3 +178,22 @@ export const compileProject = (files: CodeFile[]): CompiledProject => {
 
   return { modules, entry: normalizePath(entryFile.name), bareImports };
 };
+
+/** JSON-safe form of a CompiledProject, for crossing a Worker boundary. */
+export interface SerializedProject {
+  modules: Array<[string, CompiledModule]>;
+  entry: string;
+  bareImports: string[];
+}
+
+export const serializeProject = (project: CompiledProject): SerializedProject => ({
+  modules: Array.from(project.modules.entries()),
+  entry: project.entry,
+  bareImports: Array.from(project.bareImports),
+});
+
+export const deserializeProject = (data: SerializedProject): CompiledProject => ({
+  modules: new Map(data.modules),
+  entry: data.entry,
+  bareImports: new Set(data.bareImports),
+});

@@ -19,11 +19,15 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/vgulerianb/react-exe"
+    "url": "git+https://github.com/vgulerianb/react-exe.git"
   },
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "keywords": [
     "react",
     "code-executor",
