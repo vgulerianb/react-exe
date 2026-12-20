@@ -65,9 +65,32 @@ export interface CapabilityManifest {
   libraries?: string[];
 }
 
+/**
+ * Host control over CDN-loaded libraries.
+ *
+ * `versions` pins a package root to an exact version/range the host
+ * chose (`{ "date-fns": "3.6.0", "@radix-ui/react-dialog": "1.1.2" }`);
+ * imports of that package (including sub-paths) resolve to the pinned
+ * version instead of whatever the artifact wrote or the CDN's latest.
+ * `allowlist` restricts CDN libraries to the named packages (sub-paths
+ * and `/*` wildcards work like `capabilities.libraries`); when both are
+ * set, the effective allowlist is the intersection with
+ * `capabilities.libraries`. `strict: true` is the production mode:
+ * any CDN library without a host pin (or an explicit version in the
+ * import itself) is blocked instead of auto-resolving latest.
+ * Modules supplied via `config.dependencies` and react/react-dom are
+ * exempt — the host already controls those.
+ */
+export interface LibraryPolicy {
+  versions?: Record<string, string>;
+  allowlist?: string[];
+  strict?: boolean;
+}
+
 export type ValidationIssueKind =
   | "undeclared-network"
   | "undeclared-library"
+  | "unpinned-library"
   | "dynamic-network"
   | "dynamic-import";
 
@@ -154,6 +177,23 @@ export interface CodeExecutorConfig {
    * validator runs, since a CSP cannot be scoped to part of a page.
    */
   capabilities?: CapabilityManifest;
+  /**
+   * Pin/allowlist CDN library versions. With `strict: true`, unpinned
+   * CDN libraries are blocked rather than auto-resolving latest —
+   * the production setting. Absent = previous behaviour.
+   */
+  libraryPolicy?: LibraryPolicy;
+  /**
+   * Compile in a Web Worker so large artifacts don't block the host
+   * UI. `"auto"` (default) uses the worker only for large inputs
+   * (>32 KB of code) when Workers are available, and always falls
+   * back to main-thread compile on any worker failure. `true` always
+   * tries the worker first; `false` never does. The worker loads a
+   * pinned Sucrase build from esm.sh, so hosts with a CSP that blocks
+   * blob workers or esm.sh should leave this off/auto (fallback is
+   * automatic either way).
+   */
+  compileInWorker?: boolean | "auto";
   /**
    * The code is still streaming in (e.g. from an LLM). Compile/import
    * errors from partial code keep the last successfully rendered

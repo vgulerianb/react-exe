@@ -32,6 +32,11 @@ import {
   capabilityCspMetaTag,
   validateArtifact,
 } from "./utils/capabilities";
+import { checkLibraryPolicy } from "./utils/libraries";
+import {
+  compileProjectAsync,
+  shouldCompileInWorker,
+} from "./utils/compile-worker";
 import {
   shouldTolerateStreamError,
   tolerateInstantiateError,
@@ -48,8 +53,11 @@ import {
 
 export { exportToHtml, type ExportToHtmlOptions } from "./utils/export-html";
 export { buildCapabilityCsp, validateArtifact } from "./utils/capabilities";
+export { applyLibraryPin, checkLibraryPolicy } from "./utils/libraries";
+export { compileProjectAsync } from "./utils/compile-worker";
 export type {
   CapabilityManifest,
+  LibraryPolicy,
   CodeExecutorConfig,
   CodeExecutorErrorKind,
   CodeExecutorProps,
@@ -246,6 +254,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     preserveState = false,
     streaming = false,
     renderPlaceholder,
+    compileInWorker = "auto",
   } = config;
   const onReady = onReadyProp ?? config.onReady;
   const onResize = onResizeProp ?? config.onResize;
@@ -265,6 +274,10 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   // CSP in the srcdoc would change identity and reload the iframe.
   const capabilities = useStableValue(
     config.capabilities,
+    (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+  );
+  const libraryPolicy = useStableValue(
+    config.libraryPolicy,
     (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
   );
 
@@ -317,42 +330,100 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     [enableTailwind, autoHeight, capabilities, autoResolvePackage]
   );
 
-  const compiled = useMemo<Compiled | null>(() => {
-    // Nothing executes during SSR, so skip compiling there.
+  // Synchronous pre-flight: security patterns + capability manifest +
+  // library policy. Host-declared policy is not viewer-bypassable.
+  const preflightError = useMemo<CodeExecutorError | null>(() => {
     if (typeof document === "undefined") return null;
     const violation =
       bypassedFiles === debouncedFiles
         ? null
         : findSecurityViolation(debouncedFiles, securityPatterns);
-    if (violation) {
-      return { error: new CodeExecutorError("security", violation) };
-    }
-    // Capability manifest pre-flight. Unlike security patterns this is
-    // host-declared policy, so it is not bypassable by the viewer.
+    if (violation) return new CodeExecutorError("security", violation);
     if (capabilities) {
       const validation = validateArtifact(debouncedFiles, capabilities, {
         providedLibraries: Object.keys(dependencies),
+        libraryPolicy,
       });
       if (!validation.ok) {
-        return {
-          error: new CodeExecutorError(
-            "security",
-            "Capability manifest violation:\n" +
-              validation.issues
-                .filter((issue) => issue.severity === "error")
-                .map((issue) => `- ${issue.message}`)
-                .join("\n"),
-            { bypassable: false }
-          ),
-        };
+        return new CodeExecutorError(
+          "security",
+          "Capability manifest violation:\n" +
+            validation.issues
+              .filter((issue) => issue.severity === "error")
+              .map((issue) => `- ${issue.message}`)
+              .join("\n"),
+          { bypassable: false }
+        );
       }
+    } else if (libraryPolicy) {
+      const { imports } = validateArtifact(debouncedFiles, {});
+      const issues = checkLibraryPolicy(imports, libraryPolicy, {
+        providedLibraries: Object.keys(dependencies),
+      });
+      if (issues.length > 0) {
+        return new CodeExecutorError(
+          "security",
+          "Library policy violation:\n" +
+            issues.map((issue) => `- ${issue.message}`).join("\n"),
+          { bypassable: false }
+        );
+      }
+    }
+    return null;
+  }, [debouncedFiles, securityPatterns, bypassedFiles, capabilities, libraryPolicy, dependencies]);
+
+  const useWorkerCompile = shouldCompileInWorker(
+    compileInWorker,
+    debouncedFiles,
+    typeof Worker !== "undefined"
+  );
+
+  const syncCompiled = useMemo<Compiled | null>(() => {
+    if (typeof document === "undefined" || preflightError || useWorkerCompile) {
+      return null;
     }
     try {
       return { project: compileProject(debouncedFiles) };
     } catch (error) {
       return { error: toExecutorError(error, "compile") };
     }
-  }, [debouncedFiles, securityPatterns, bypassedFiles, capabilities, dependencies]);
+  }, [debouncedFiles, preflightError, useWorkerCompile]);
+
+  // Worker compile is async; the previous artifact stays up meanwhile.
+  const [asyncCompiled, setAsyncCompiled] = useState<{
+    files: CodeFile[];
+    compiled: Compiled;
+  } | null>(null);
+  useEffect(() => {
+    if (!useWorkerCompile || preflightError) return;
+    let cancelled = false;
+    compileProjectAsync(debouncedFiles, true).then(
+      (project) => {
+        if (!cancelled) {
+          setAsyncCompiled({ files: debouncedFiles, compiled: { project } });
+        }
+      },
+      (error) => {
+        if (!cancelled) {
+          setAsyncCompiled({
+            files: debouncedFiles,
+            compiled: { error: toExecutorError(error, "compile") },
+          });
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedFiles, preflightError, useWorkerCompile]);
+
+  const compiled: Compiled | null = preflightError
+    ? { error: preflightError }
+    : useWorkerCompile
+      ? asyncCompiled?.files === debouncedFiles
+        ? asyncCompiled.compiled
+        : null
+      : syncCompiled;
 
   const reportError = useCallback(
     (error: unknown, kind: CodeExecutorErrorKind = "runtime") => {
@@ -474,7 +545,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
 
     const tailwind =
       sandbox && enableTailwind ? loadSandboxTailwind(targetWindow.document) : null;
-    const cached = peekPackages(missing, targetWindow);
+    const cached = peekPackages(missing, targetWindow, libraryPolicy?.versions);
 
     if (cached && (!tailwind || tailwind.done)) {
       run(cached);
@@ -484,7 +555,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
         setState({ status: "loading", fetchingPackages: !cached });
       }
       Promise.all([
-        cached ?? resolvePackages(missing, targetWindow),
+        cached ?? resolvePackages(missing, targetWindow, libraryPolicy?.versions),
         tailwind?.ready,
       ]).then(
         ([packages]) => run(packages),
@@ -505,6 +576,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     sandboxDocument,
     enableTailwind,
     autoResolvePackage,
+    libraryPolicy,
     reportRunError,
   ]);
 
