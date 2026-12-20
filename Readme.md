@@ -1092,6 +1092,34 @@ function App() {
 }
 ```
 
+## Host Contract (props, events, sizing)
+
+Pass data in with `props` — updates re-render the artifact without recompiling —
+and get `onReady` / `onResize` / structured errors back out:
+
+```tsx
+<CodeExecutor
+  code={code}
+  props={{ data, title: "Sales" }}   // rendered as App({ data, title })
+  onReady={() => setLoaded(true)}
+  onResize={({ height }) => setHeight(height)}  // also auto-sizes the iframe
+  config={{
+    debounceMs: 300,        // wait for a pause in typing before re-running
+    preserveState: true,    // counter state survives code edits
+    onError: (error) => console.log(error.kind, error.message),
+    renderError: (error) => <MyError kind={error.kind} message={error.message} />,
+  }}
+/>
+```
+
+- `error.kind` is one of `"compile"`, `"runtime"`, `"import"`, `"security"`.
+  `CodeExecutorError` extends `Error`, so existing `onError` handlers keep working.
+- `onReady`/`onResize` can also live in `config`; the top-level props win.
+- `autoHeight` without `onResize` sizes to content silently; `onResize` with
+  `autoHeight: false` only reports the size.
+- `preserveState` works for function components whose hook order stays stable
+  across the edit. Class, `memo`, and element exports remount as usual.
+
 ## Configuration Options
 
 The `config` prop accepts the following options:
@@ -1127,8 +1155,27 @@ interface CodeExecutorConfig {
   // Custom security patterns to block potentially malicious code
   securityPatterns?: RegExp[];
 
-  // Error callback function
-  onError?: (error: Error) => void;
+  // Error callback; error.kind is "compile" | "runtime" | "import" | "security"
+  onError?: (error: CodeExecutorError) => void;
+
+  // Render your own error UI instead of the default panel
+  renderError?: (error: CodeExecutorError) => React.ReactNode;
+
+  // Fired once per successful run, after the artifact mounts
+  onReady?: () => void;
+
+  // Fired when artifact content size changes (implies autoHeight)
+  onResize?: (size: { width: number; height: number }) => void;
+
+  // Size container/iframe to content height instead of filling parent
+  autoHeight?: boolean;
+
+  // Delay before re-running after code changes (first render is immediate)
+  // Default: 300, set 0 to re-run on every change
+  debounceMs?: number;
+
+  // Keep component state across code edits (function components, stable hook order)
+  preserveState?: boolean;
 }
 ```
 
