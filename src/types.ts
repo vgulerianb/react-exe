@@ -20,19 +20,76 @@ export type CodeExecutorErrorKind =
  */
 export class CodeExecutorError extends Error {
   readonly kind: CodeExecutorErrorKind;
+  /**
+   * Whether the user may bypass this error with "Continue Anyway".
+   * Security-pattern matches are bypassable; capability-manifest
+   * violations are not (the host declared the policy). Default: true.
+   */
+  readonly bypassable: boolean;
 
   constructor(
     kind: CodeExecutorErrorKind,
     message: string,
-    options?: { cause?: unknown }
+    options?: { cause?: unknown; bypassable?: boolean }
   ) {
     super(message);
     this.name = "CodeExecutorError";
     this.kind = kind;
+    this.bypassable = options?.bypassable ?? true;
     if (options && "cause" in options) {
       (this as { cause?: unknown }).cause = options.cause;
     }
   }
+}
+
+/**
+ * What an artifact is allowed to reach. Declaring a manifest turns on
+ * deny-by-default: the validator pre-flight flags undeclared imports and
+ * network calls, and the sandbox iframe / exported HTML get a CSP that
+ * only allows the declared hosts. Without a manifest, behaviour is
+ * unchanged from earlier versions (no validation, no CSP).
+ */
+export interface CapabilityManifest {
+  /**
+   * Hosts the artifact may talk to, e.g. `"api.example.com"`,
+   * `"https://api.example.com"`, `"*.example.com"`, or `"self"` for
+   * relative/same-origin requests. Empty/absent = no network.
+   */
+  network?: string[];
+  /**
+   * Import specifiers the artifact may use, e.g. `"date-fns"`,
+   * `"@radix-ui/*"`. Sub-paths of a declared package are allowed, and a
+   * version pin in the import (`date-fns@3`) still matches `date-fns`.
+   * `react` / `react-dom` are always allowed. Empty/absent = no libraries.
+   */
+  libraries?: string[];
+}
+
+export type ValidationIssueKind =
+  | "undeclared-network"
+  | "undeclared-library"
+  | "dynamic-network"
+  | "dynamic-import";
+
+export interface ValidationIssue {
+  kind: ValidationIssueKind;
+  /** `error` fails validation; `warning` is reported but does not. */
+  severity: "error" | "warning";
+  message: string;
+  /** File the issue was found in, when known. */
+  file?: string;
+  /** Import specifier or URL/host involved, when known. */
+  target?: string;
+}
+
+export interface ValidationResult {
+  /** True when there are no error-severity issues. */
+  ok: boolean;
+  issues: ValidationIssue[];
+  /** Bare import specifiers found in the code (excluding react*). */
+  imports: string[];
+  /** Network hosts found in literal URLs. */
+  networkHosts: string[];
 }
 
 export interface CodeExecutorSize {
@@ -87,6 +144,30 @@ export interface CodeExecutorConfig {
   autoResolvePackage?: boolean;
   /** Render inside an iframe with its own document. Default: true. */
   sandbox?: boolean;
+  /**
+   * Capability manifest: declare the network hosts and libraries the
+   * artifact may use. When set, undeclared imports/network calls are
+   * blocked pre-flight (kind `"security"`, not bypassable) and the
+   * sandbox iframe gets a deny-by-default egress CSP. When absent,
+   * behaviour is unchanged. Note the CSP half only applies in sandbox
+   * mode and in `exportToHtml`; with `sandbox: false` only the
+   * validator runs, since a CSP cannot be scoped to part of a page.
+   */
+  capabilities?: CapabilityManifest;
+  /**
+   * The code is still streaming in (e.g. from an LLM). Compile/import
+   * errors from partial code keep the last successfully rendered
+   * artifact on screen (or `renderPlaceholder` if none yet) instead of
+   * showing an error. Set it back to false when the stream ends so a
+   * genuinely broken final artifact surfaces its error. Security and
+   * render-time errors are never suppressed. Default: false.
+   */
+  streaming?: boolean;
+  /**
+   * Shown while `streaming` and no artifact has rendered successfully
+   * yet. Defaults to a small "Generating…" placeholder.
+   */
+  renderPlaceholder?: () => React.ReactNode;
 }
 
 export interface CodeExecutorProps {
