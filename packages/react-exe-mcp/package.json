@@ -1,0 +1,44 @@
+{
+  "author": "Vikrant",
+  "bin": {
+    "react-exe-mcp": "./dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "zod": "^4.2.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sucrase": "^3.35.1"
+  },
+  "description": "MCP App renderer for AI-generated React components, powered by react-exe",
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.3.3",
+    "vitest": "^5.0.4",
+    "vite": "^8.3.4"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "dist",
+    "fixtures"
+  ],
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "name": "@slaps/react-exe-mcp",
+  "repository": {
+    "directory": "packages/react-exe-mcp",
+    "type": "git",
+    "url": "https://github.com/vgulerianb/react-exe"
+  },
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "start": "node dist/index.js"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
