@@ -1442,6 +1442,30 @@ npm run typecheck
 npm run build
 ```
 
+
+## CLI
+
+```bash
+react-exe validate artifact.tsx            # capability + library-policy check (CI gate)
+react-exe export artifact.tsx -o out.html  # single-file CSP-locked HTML
+react-exe doctor                           # node + config sanity check
+```
+
+See [`packages/react-exe-cli`](packages/react-exe-cli/README.md). Optional
+`react-exe.config.json` declares `capabilities` / `libraryPolicy`; without
+one, validation denies all network egress. Exit codes: 0 ok, 1 failed, 2 usage.
+
+## Integrations
+
+- **Vite** — no config needed; optional `reactExeVite()` plugin adds
+  `process.env`/`global` shims for CJS-era dependencies. See
+  [`examples/vite`](examples/vite/README.md).
+- **Next.js** — client component + `dynamic(..., { ssr: false })`. See
+  [`examples/next`](examples/next/README.md).
+- **MDX** — ` ```tsx live ` fences render as live artifacts via a
+  components mapping. See [`examples/mdx`](examples/mdx/README.md).
+
+
 ## License
 
 MIT — Made with 🖐️ by [slaps.dev](https://slaps.dev) and [Vikrant](https://www.linkedin.com/in/vikrant-guleria/)

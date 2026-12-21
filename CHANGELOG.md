@@ -4,6 +4,9 @@
 
 ### Added
 
+- CLI (`@slaps/react-exe-cli`, `packages/react-exe-cli`): `react-exe validate` (capability manifest + library policy, `--json`, CI exit codes), `react-exe export -o out.html`, `react-exe doctor`; optional `react-exe.config.json`.
+- Integrations: `reactExeVite()` Vite plugin helper (process.env/global shims for CJS-era deps; react-exe itself needs no config since 1.0.18) plus Vite/Next.js/MDX examples under `examples/`.
+
 - `exportToHtml(code, options)`: static single-file HTML export. The artifact is compiled at export time and embedded with a tiny module runtime under a deny-by-default CSP. Default mode loads React/libraries from esm.sh; pass `runtimeScripts` (+ `externalGlobals`) for a fully offline file. Export throws if the code reaches an undeclared network host.
 - Capability manifest (`config.capabilities: { network, libraries }`): deny-by-default egress. Undeclared imports/network calls are blocked pre-flight (`kind: "security"`, not bypassable via "Continue Anyway"), and the sandbox iframe gets a CSP allowing only declared hosts. No manifest = previous behaviour unchanged. Also exported standalone: `validateArtifact()` and `buildCapabilityCsp()`.
 - `config.streaming`: while code streams in, compile/import errors from partial code keep the last good artifact on screen (or `config.renderPlaceholder`); flipping `streaming` off surfaces a genuinely broken final artifact. Security and render-time errors are never suppressed.

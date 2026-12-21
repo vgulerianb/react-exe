@@ -1,0 +1,25 @@
+{
+  "name": "@slaps/react-exe-cli",
+  "version": "0.1.0",
+  "description": "CLI for react-exe: validate capability manifests and export artifacts to single-file HTML",
+  "type": "module",
+  "bin": { "react-exe": "./dist/cli.js" },
+  "main": "./dist/cli.js",
+  "files": ["dist"],
+  "license": "MIT",
+  "author": "Vikrant",
+  "repository": { "type": "git", "url": "https://github.com/vgulerianb/react-exe", "directory": "packages/react-exe-cli" },
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": { "sucrase": "^3.35.1" },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.3.3",
+    "vite": "^8.3.4",
+    "vitest": "^5.0.4"
+  }
+}

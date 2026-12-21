@@ -55,6 +55,7 @@ export { exportToHtml, type ExportToHtmlOptions } from "./utils/export-html";
 export { buildCapabilityCsp, validateArtifact } from "./utils/capabilities";
 export { applyLibraryPin, checkLibraryPolicy } from "./utils/libraries";
 export { compileProjectAsync } from "./utils/compile-worker";
+export { reactExeVite, type ReactExeVitePlugin } from "./utils/vite-config";
 export type {
   CapabilityManifest,
   LibraryPolicy,
