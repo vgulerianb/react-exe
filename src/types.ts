@@ -59,7 +59,11 @@ export interface CodeExecutorConfig {
    * "Continue Anyway" bypass button is still shown below your UI.
    */
   renderError?: (error: CodeExecutorError) => React.ReactNode;
-  /** Fired once per successful run, after the artifact mounts. */
+  /**
+   * Fired once per successful run, after the artifact is in the DOM. Not
+   * fired for a run that throws while rendering or in a mount effect; that
+   * run reports through `onError` instead.
+   */
   onReady?: () => void;
   /**
    * Fired when the artifact's content size changes. Implies `autoHeight`
@@ -69,17 +73,29 @@ export interface CodeExecutorConfig {
   /**
    * Size the container/iframe to the artifact's content height instead of
    * filling the parent. Default: true when `onResize` is provided.
+   *
+   * Content sized by the viewport (`100vh`, `min-h-screen`, `h-[60vh]`) has
+   * no height of its own inside a frame that follows it. The frame gets
+   * what the content needs with the viewport left out, and never less than
+   * the default 360px, so it always settles.
    */
   autoHeight?: boolean;
   /**
    * Delay before re-running after `code` changes, in ms. The first render
    * is immediate. Default: 300. Set to 0 to re-run on every change.
+   *
+   * Code that keeps changing without a pause (an LLM streaming it in) still
+   * re-runs at least every 4 x `debounceMs`.
    */
   debounceMs?: number;
   /**
    * Keep the artifact's component state (e.g. a counter) across code edits.
-   * Works for function components whose hook order stays stable across the
-   * edit; class/memo/element exports remount as usual. Default: false.
+   * State is kept while an edit leaves the hook calls alone (JSX, handlers,
+   * effect bodies). An edit that adds, removes, reorders or re-initialises
+   * a hook remounts with fresh state, as React Fast Refresh does, and so
+   * does an edit whose code fails on the state it inherited. Applies to
+   * function components; class/memo/element exports remount as usual.
+   * Default: false.
    */
   preserveState?: boolean;
   enableTailwind?: boolean;
