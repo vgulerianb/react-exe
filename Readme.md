@@ -1116,10 +1116,23 @@ and get `onReady` / `onResize` / structured errors back out:
 - `error.kind` is one of `"compile"`, `"runtime"`, `"import"`, `"security"`.
   `CodeExecutorError` extends `Error`, so existing `onError` handlers keep working.
 - `onReady`/`onResize` can also live in `config`; the top-level props win.
+- `onReady` fires once per successful run, after the artifact is in the DOM
+  (safe to measure or screenshot). A run that throws while rendering or in a
+  mount effect fires `onError` and no `onReady`.
 - `autoHeight` without `onResize` sizes to content silently; `onResize` with
   `autoHeight: false` only reports the size.
-- `preserveState` works for function components whose hook order stays stable
-  across the edit. Class, `memo`, and element exports remount as usual.
+- Content sized by the viewport (`100vh`, `min-h-screen`, `h-[60vh]`) has no
+  height of its own inside a frame that follows it. `autoHeight` gives it what
+  it needs with the viewport left out, and never less than the default 360px,
+  so the frame always settles. For a full-screen layout at another height, set
+  `autoHeight: false` and size the container yourself.
+- `debounceMs` waits for a pause, but never longer than 4 x `debounceMs` (1.2 s
+  by default), so code that is still streaming in keeps re-rendering.
+- `preserveState` applies to function components and keeps state while an
+  edit leaves the hook calls alone (JSX, handlers, effect bodies). An edit
+  that adds, removes, reorders or re-initialises a hook remounts with fresh
+  state, like React Fast Refresh, and so does an edit whose code fails on the
+  state it inherited. Class, `memo`, and element exports remount as usual.
 
 ## Capability Manifest, Export & Streaming
 
@@ -1246,7 +1259,7 @@ interface CodeExecutorConfig {
   // Render your own error UI instead of the default panel
   renderError?: (error: CodeExecutorError) => React.ReactNode;
 
-  // Fired once per successful run, after the artifact mounts
+  // Fired once per successful run, after the artifact is in the DOM
   onReady?: () => void;
 
   // Fired when artifact content size changes (implies autoHeight)
@@ -1256,10 +1269,12 @@ interface CodeExecutorConfig {
   autoHeight?: boolean;
 
   // Delay before re-running after code changes (first render is immediate)
-  // Default: 300, set 0 to re-run on every change
+  // Default: 300, set 0 to re-run on every change. Never waits longer than
+  // 4x the delay while code keeps changing (streaming)
   debounceMs?: number;
 
-  // Keep component state across code edits (function components, stable hook order)
+  // Keep component state across code edits (function components; remounts
+  // when an edit changes the hook calls)
   preserveState?: boolean;
 
   // Declare allowed network hosts + libraries; undeclared egress is

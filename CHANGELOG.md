@@ -14,11 +14,11 @@
 ### Added
 
 - Host props forwarding: `<CodeExecutor props={{ data }} />` renders the artifact with those props; updates re-render without recompiling.
-- `onReady` callback (top-level prop or `config.onReady`), fired once per successful run after mount.
-- Auto-height + `onResize`: content size is measured and reported; the iframe/container follows content height (implied by `onResize`, or set `config.autoHeight`).
+- `onReady` callback (top-level prop or `config.onReady`), fired once per successful run after the artifact is in the DOM. A run that throws while rendering or in a mount effect fires `onError` only.
+- Auto-height + `onResize`: content size is measured and reported; the iframe/container follows content height (implied by `onResize`, or set `config.autoHeight`). Viewport-relative content (`100vh`, `min-h-screen`) is sized by what it needs with the viewport left out, and never below the default 360px, so the frame always settles.
 - Structured errors: `onError` now receives a `CodeExecutorError` with `kind: "compile" | "runtime" | "import" | "security"` (still an `Error`), plus a `config.renderError` error slot for custom error UI.
-- `config.debounceMs` (default 300): code edits re-run after a pause in typing; first render stays immediate. Set `0` for the old behaviour.
-- `config.preserveState`: function-component state survives code edits when hook order is stable; class/memo/element exports remount.
+- `config.debounceMs` (default 300): code edits re-run after a pause in typing, and at least every 4 x `debounceMs` while code keeps changing (streaming); first render stays immediate. Set `0` for the old behaviour.
+- `config.preserveState`: function-component state survives code edits that leave the hook calls alone; an edit that changes them (or whose code fails on the inherited state) remounts with fresh state. Class/memo/element exports remount.
 
 ## 1.1.0
 
