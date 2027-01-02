@@ -244,3 +244,86 @@ describe("debounceMs", () => {
     expect(ready).toEqual(["edit 0", "edit 2"]);
   });
 });
+
+describe("streaming: errors at the end of a stream", () => {
+  const good = `export default function App() { return <p>one</p>; }`;
+  // The same code cut off mid-tag, as it looks while still streaming in.
+  const partial = `export default function App() { return <p>one</p`;
+  const advance = (ms: number) =>
+    act(async () => {
+      vi.advanceTimersByTime(ms);
+    });
+
+  it("reports an error held back mid-stream once when the stream ends", async () => {
+    await render(good, { streaming: true });
+    await render(partial, { streaming: true });
+    expect(errors).toEqual([]);
+    expect(artifactText()).toBe("one");
+    await render(partial, { streaming: false });
+    // Was reported twice.
+    expect(errors.map((e) => e.kind)).toEqual(["compile"]);
+  });
+
+  it("reports a held-back error from running the code once, too", async () => {
+    const throwsOnLoad = `throw new Error("top level");
+      export default function App() { return <p>never</p>; }`;
+    await render(good, { streaming: true });
+    await render(throwsOnLoad, { streaming: true });
+    expect(errors).toEqual([]);
+    await render(throwsOnLoad, { streaming: false });
+    expect(errors.map((e) => e.message)).toEqual(["top level"]);
+  });
+
+  it("reports nothing when the finished code arrives as the stream ends", async () => {
+    await render(partial, { streaming: true });
+    expect(ready).toEqual([]);
+    await render(good, { streaming: false });
+    // Was: the cut-off code's error, though the finished code is fine.
+    expect(errors).toEqual([]);
+    expect(artifactText()).toBe("one");
+    expect(ready).toEqual(["one"]);
+  });
+
+  it("waits for the finished code to leave the debouncer before judging it", async () => {
+    vi.useFakeTimers();
+    const config = { debounceMs: 300 };
+    await render(good, { ...config, streaming: true });
+    await render(partial, { ...config, streaming: true });
+    await advance(300);
+    expect(errors).toEqual([]);
+    // Stream over; the last chunk is still waiting out the debounce.
+    await render(`export default function App() { return <p>one two</p>; }`, {
+      ...config,
+      streaming: false,
+    });
+    expect(errors).toEqual([]);
+    await advance(300);
+    expect(errors).toEqual([]);
+    expect(artifactText()).toBe("one two");
+  });
+
+  it("reports the finished code's own error, not the cut-off code's", async () => {
+    await render(good, { streaming: true });
+    await render(partial, { streaming: true });
+    await render(
+      `export default function App() {
+        return <p>one</p>;
+      } }`,
+      { streaming: false }
+    );
+    expect(errors).toHaveLength(1);
+    // The stray brace on line 3, not the unfinished tag on line 1.
+    expect(errors[0].message).toMatch(/\(3:\d+\)/);
+  });
+
+  it("still shows the last good artifact again when a stream starts after an error", async () => {
+    await render(good);
+    await render(partial);
+    expect(errors).toHaveLength(1);
+    expect(host.querySelector(".code-viewer-error")).not.toBeNull();
+    await render(partial, { streaming: true });
+    expect(host.querySelector(".code-viewer-error")).toBeNull();
+    expect(artifactText()).toBe("one");
+    expect(errors).toHaveLength(1);
+  });
+});

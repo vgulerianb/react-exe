@@ -175,8 +175,10 @@ export interface CodeExecutorConfig {
    * errors from partial code keep the last successfully rendered
    * artifact on screen (or `renderPlaceholder` if none yet) instead of
    * showing an error. Set it back to false when the stream ends so a
-   * genuinely broken final artifact surfaces its error. Security and
-   * render-time errors are never suppressed. Default: false.
+   * genuinely broken final artifact surfaces its error: `onError` then
+   * fires once, and only if the final code is what failed (errors from
+   * earlier partial code are dropped). Security and render-time errors
+   * are never suppressed. Default: false.
    */
   streaming?: boolean;
   /**

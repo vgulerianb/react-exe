@@ -1208,8 +1208,10 @@ fails to compile. Set `config.streaming: true` to keep the last
 successfully rendered artifact on screen (or `config.renderPlaceholder`
 if none has rendered yet) instead of flashing an error. Flip it back to
 `false` when the stream ends so a genuinely broken final artifact
-surfaces its error. Security/capability violations and render-time
-errors are never suppressed.
+surfaces its error: `onError` then fires once, and only if the final code
+is what failed. Errors from earlier partial code are dropped, so you can
+set the finished code and `streaming: false` in the same update.
+Security/capability violations and render-time errors are never suppressed.
 
 ```tsx
 <CodeExecutor

@@ -409,14 +409,25 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   // surfaces when the host flips `streaming` off at end of stream.
   const lastGoodRef = useRef<Extract<RunState, { status: "ready" }> | null>(null);
   const suppressedErrorRef = useRef<CodeExecutorError | null>(null);
+  // For error reporting, a stream is not over until its last chunk has left
+  // the debouncer: until then the code being run is still partial code.
   const streamingRef = useRef(streaming);
-  streamingRef.current = streaming;
+  if (streaming) streamingRef.current = true;
+  else if (files === debouncedFiles) streamingRef.current = false;
+  const midStream = streamingRef.current;
 
   const showStreamingFallback = useCallback((error: CodeExecutorError) => {
     suppressedErrorRef.current = error;
     const lastGood = lastGoodRef.current;
     setState(lastGood ?? { status: "streaming" });
   }, []);
+
+  // A held-back error belongs to the code that raised it, so newer code
+  // drops it. Declared first: it has to run before the effects below, which
+  // hold back or report errors for the new code.
+  useEffect(() => {
+    suppressedErrorRef.current = null;
+  }, [compiled]);
 
   useEffect(() => {
     if (state.status === "ready") {
@@ -425,13 +436,16 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     }
   }, [state]);
 
+  // End of stream: surface the error held back for the final code, once.
+  // A compile error is left to the effect further down, which looks at it
+  // again when the stream ends; this one covers errors from running the code.
   useEffect(() => {
-    if (!streaming && suppressedErrorRef.current) {
-      const error = suppressedErrorRef.current;
-      suppressedErrorRef.current = null;
-      reportError(error, error.kind);
-    }
-  }, [streaming, reportError]);
+    if (midStream || !suppressedErrorRef.current) return;
+    const error = suppressedErrorRef.current;
+    suppressedErrorRef.current = null;
+    if (compiled && "error" in compiled) return;
+    reportError(error, error.kind);
+  }, [midStream, compiled, reportError]);
 
   /** Instantiate-stage errors: tolerated mid-stream, except security. */
   const reportRunError = useCallback(
@@ -479,13 +493,13 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   useEffect(() => {
     if (compiled && "error" in compiled) {
       const { error } = compiled;
-      if (shouldTolerateStreamError(streaming, error.kind)) {
+      if (shouldTolerateStreamError(midStream, error.kind)) {
         showStreamingFallback(error);
       } else {
         reportError(error, error.kind);
       }
     }
-  }, [compiled, reportError, streaming, showStreamingFallback]);
+  }, [compiled, reportError, midStream, showStreamingFallback]);
 
   // Open CDN connections early, while the sandbox iframe is still loading.
   useEffect(() => {
