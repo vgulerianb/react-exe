@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 (Unreleased) — "Export + Validator"
+
+### Added
+
+- `exportToHtml(code, options)`: static single-file HTML export. The artifact is compiled at export time and embedded with a tiny module runtime under a deny-by-default CSP. Default mode loads React/libraries from esm.sh; pass `runtimeScripts` (+ `externalGlobals`) for a fully offline file. Export throws if the code reaches an undeclared network host.
+- Capability manifest (`config.capabilities: { network, libraries }`): deny-by-default egress. Undeclared imports/network calls are blocked pre-flight (`kind: "security"`, not bypassable via "Continue Anyway"), and the sandbox iframe gets a CSP allowing only declared hosts. No manifest = previous behaviour unchanged. Also exported standalone: `validateArtifact()` and `buildCapabilityCsp()`.
+- `config.streaming`: while code streams in, compile/import errors from partial code keep the last good artifact on screen (or `config.renderPlaceholder`); flipping `streaming` off surfaces a genuinely broken final artifact. Security and render-time errors are never suppressed.
+- `CodeExecutorError.bypassable` flag distinguishing viewer-bypassable security-pattern matches from host-declared policy violations.
+
 ## 1.2.0 (Unreleased) — "Contract"
 
 ### Added

@@ -17,6 +17,7 @@ Try the live demo [here](https://slaps.dev/react-exe).
 - ⚡ Live rendering
 - 🐛 Error boundary protection
 - 📄 Multi-file support (relative imports, `@/` aliases, CSS and JSON files)
+- 📦 Single-file HTML export (`exportToHtml`), capability manifest + egress CSP, streaming-tolerant rendering
 - 🌐 Automatic npm package resolution from CDN
 - ⚛️ React 18 and 19
 - 🪶 Lightweight: ~55 KB gzipped, compiles in about a millisecond ([Sucrase](https://github.com/alangpierce/sucrase))
@@ -1133,6 +1134,92 @@ and get `onReady` / `onResize` / structured errors back out:
   state, like React Fast Refresh, and so does an edit whose code fails on the
   state it inherited. Class, `memo`, and element exports remount as usual.
 
+## Capability Manifest, Export & Streaming
+
+### Capability manifest (deny-by-default egress)
+
+Declare what an artifact may reach. With a manifest set, undeclared imports
+and network calls are blocked pre-flight (structured error, `kind:
+"security"`, not bypassable), and the sandbox iframe gets a
+deny-by-default CSP that only allows the declared hosts. Without a
+manifest, behaviour is unchanged from earlier versions.
+
+```tsx
+<CodeExecutor
+  code={code}
+  config={{
+    capabilities: {
+      network: ["api.example.com", "*.cdn.example.com", "self"],
+      libraries: ["date-fns", "@radix-ui/*"],
+    },
+  }}
+/>
+```
+
+- `network`: hosts (`"api.example.com"`), origins, wildcards
+  (`"*.example.com"`), or `"self"` for relative/same-origin requests.
+  Empty/absent = no network.
+- `libraries`: import specifiers; sub-paths of a declared package and
+  version pins (`date-fns@3`) match. `react`/`react-dom` are always
+  allowed, and modules you pass via `config.dependencies` count as declared.
+- The validator is a static scan: literal imports/URLs are errors,
+  computed URLs (`fetch(base + path)`) are warnings — the CSP is the
+  enforcement layer. Run it yourself anywhere (including a server)
+  with `validateArtifact(code, manifest)`, and build the CSP with
+  `buildCapabilityCsp(manifest)`.
+- The CSP half applies in sandbox mode and in exported HTML. With
+  `sandbox: false` only the validator runs, since a CSP cannot be
+  scoped to part of a page. Enabling Tailwind / CDN package resolution
+  explicitly also allows those CDNs in the CSP.
+
+### Static single-file HTML export
+
+```ts
+import { exportToHtml } from "react-exe";
+
+const html = exportToHtml(code, {
+  title: "Sales dashboard",
+  props: { data },                       // must be JSON-serializable
+  capabilities: { network: ["api.example.com"], libraries: ["recharts"] },
+});
+// save `html` as dashboard.html and open it anywhere
+```
+
+The artifact is compiled at export time and embedded with a tiny module
+runtime — no build step to open the file. Egress is deny-by-default:
+the file carries a CSP allowing only declared hosts, and export throws
+if the code reaches an undeclared host (declare it, or pass
+`allowUndeclaredNetwork: true`).
+
+Two runtime modes:
+
+- **Default (CDN):** React, ReactDOM and imported libraries load from
+  esm.sh via an import map. Single file, needs network on first open.
+- **Offline:** pass `runtimeScripts` (React + ReactDOM UMD builds as
+  strings) and map any imported library to a global those scripts
+  provide via `externalGlobals: { "framer-motion": "Motion" }`. The
+  result makes zero network requests except declared hosts.
+  (`enableTailwind: true` still loads the Tailwind CDN.)
+
+### Streaming tolerance
+
+While code is still streaming in from an LLM, partial code routinely
+fails to compile. Set `config.streaming: true` to keep the last
+successfully rendered artifact on screen (or `config.renderPlaceholder`
+if none has rendered yet) instead of flashing an error. Flip it back to
+`false` when the stream ends so a genuinely broken final artifact
+surfaces its error: `onError` then fires once, and only if the final code
+is what failed. Errors from earlier partial code are dropped, so you can
+set the finished code and `streaming: false` in the same update.
+Security/capability violations and render-time errors are never suppressed.
+
+```tsx
+<CodeExecutor
+  code={partialCode}
+  config={{ streaming: isStreaming, renderPlaceholder: () => <Skeleton /> }}
+/>
+```
+
 ## Configuration Options
 
 The `config` prop accepts the following options:
@@ -1191,6 +1278,15 @@ interface CodeExecutorConfig {
   // Keep component state across code edits (function components; remounts
   // when an edit changes the hook calls)
   preserveState?: boolean;
+
+  // Declare allowed network hosts + libraries; undeclared egress is
+  // blocked pre-flight and by CSP (sandbox/export). Absent = unchanged.
+  capabilities?: CapabilityManifest;
+
+  // Code is still streaming in: partial-code errors keep the last good
+  // artifact (or renderPlaceholder) instead of showing an error
+  streaming?: boolean;
+  renderPlaceholder?: () => React.ReactNode;
 }
 ```
 

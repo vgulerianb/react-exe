@@ -29,6 +29,14 @@ import {
   type CodeFile,
 } from "./types";
 import {
+  capabilityCspMetaTag,
+  validateArtifact,
+} from "./utils/capabilities";
+import {
+  shouldTolerateStreamError,
+  tolerateInstantiateError,
+} from "./utils/streaming";
+import {
   classifyInstantiateError,
   createDebouncer,
   createStableComponent,
@@ -41,12 +49,18 @@ import {
   toExecutorError,
 } from "./utils/contract";
 
+export { exportToHtml, type ExportToHtmlOptions } from "./utils/export-html";
+export { buildCapabilityCsp, validateArtifact } from "./utils/capabilities";
 export type {
+  CapabilityManifest,
   CodeExecutorConfig,
   CodeExecutorErrorKind,
   CodeExecutorProps,
   CodeExecutorSize,
   CodeFile,
+  ValidationIssue,
+  ValidationIssueKind,
+  ValidationResult,
 } from "./types";
 export { CodeExecutorError };
 
@@ -67,6 +81,7 @@ const EMPTY_DEPENDENCIES: Record<string, any> = {};
 
 type RunState =
   | { status: "loading"; fetchingPackages: boolean }
+  | { status: "streaming" }
   | {
       status: "ready";
       Component: React.ComponentType<any>;
@@ -132,8 +147,13 @@ const findSecurityViolation = (files: CodeFile[], patterns: RegExp[]) => {
 // Tailwind is injected after load (see `loadSandboxTailwind`) so it downloads
 // in parallel with CDN packages instead of delaying the iframe's load event.
 // The attribute still changes the srcdoc, so toggling Tailwind off reloads.
-const buildSandboxSrcDoc = (enableTailwind: boolean, autoHeight: boolean) =>
+const buildSandboxSrcDoc = (
+  enableTailwind: boolean,
+  autoHeight: boolean,
+  cspMetaTag = ""
+) =>
   `<!DOCTYPE html><html${enableTailwind ? " data-tailwind" : ""}><head><meta charset="utf-8">` +
+  cspMetaTag +
   getSandboxImportMapScript() +
   `<style>body{margin:0;background:transparent;font-family:system-ui;color:#0f172a;}` +
   // With autoHeight the root must shrink-wrap content, or measuring it would
@@ -249,6 +269,8 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     sandbox = true,
     debounceMs = 300,
     preserveState = false,
+    streaming = false,
+    renderPlaceholder,
   } = config;
   const onReady = onReadyProp ?? config.onReady;
   const onResize = onResizeProp ?? config.onResize;
@@ -263,6 +285,12 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   const securityPatterns = useStableValue(
     config.securityPatterns ?? defaultSecurityPatterns,
     samePatterns
+  );
+  // Inline manifest objects are new each render; without stabilizing, the
+  // CSP in the srcdoc would change identity and reload the iframe.
+  const capabilities = useStableValue(
+    config.capabilities,
+    (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
   );
 
   const onErrorRef = useRef(onError);
@@ -307,8 +335,20 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   const [sandboxDocument, setSandboxDocument] = useState<Document | null>(null);
 
   const sandboxSrcDoc = useMemo(
-    () => buildSandboxSrcDoc(enableTailwind, autoHeight),
-    [enableTailwind, autoHeight]
+    () =>
+      buildSandboxSrcDoc(
+        enableTailwind,
+        autoHeight,
+        capabilities
+          ? capabilityCspMetaTag(capabilities, {
+              allowLibraryCdn: autoResolvePackage,
+              allowTailwind: enableTailwind,
+              // The import map points react* at data: shim modules.
+              allowDataScripts: true,
+            })
+          : ""
+      ),
+    [enableTailwind, autoHeight, capabilities, autoResolvePackage]
   );
 
   const compiled = useMemo<Compiled | null>(() => {
@@ -321,12 +361,32 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     if (violation) {
       return { error: new CodeExecutorError("security", violation) };
     }
+    // Capability manifest pre-flight. Unlike security patterns this is
+    // host-declared policy, so it is not bypassable by the viewer.
+    if (capabilities) {
+      const validation = validateArtifact(debouncedFiles, capabilities, {
+        providedLibraries: Object.keys(dependencies),
+      });
+      if (!validation.ok) {
+        return {
+          error: new CodeExecutorError(
+            "security",
+            "Capability manifest violation:\n" +
+              validation.issues
+                .filter((issue) => issue.severity === "error")
+                .map((issue) => `- ${issue.message}`)
+                .join("\n"),
+            { bypassable: false }
+          ),
+        };
+      }
+    }
     try {
       return { project: compileProject(debouncedFiles) };
     } catch (error) {
       return { error: toExecutorError(error, "compile") };
     }
-  }, [debouncedFiles, securityPatterns, bypassedFiles]);
+  }, [debouncedFiles, securityPatterns, bypassedFiles, capabilities, dependencies]);
 
   // preserveState keeps hook state only while this stays the same.
   const hooks = useMemo(() => hookSignature(debouncedFiles), [debouncedFiles]);
@@ -342,6 +402,62 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
       onErrorRef.current?.(err);
     },
     []
+  );
+
+  // Streaming tolerance: keep the last good artifact (or a placeholder)
+  // while partial code fails, and remember the suppressed error so it
+  // surfaces when the host flips `streaming` off at end of stream.
+  const lastGoodRef = useRef<Extract<RunState, { status: "ready" }> | null>(null);
+  const suppressedErrorRef = useRef<CodeExecutorError | null>(null);
+  // For error reporting, a stream is not over until its last chunk has left
+  // the debouncer: until then the code being run is still partial code.
+  const streamingRef = useRef(streaming);
+  if (streaming) streamingRef.current = true;
+  else if (files === debouncedFiles) streamingRef.current = false;
+  const midStream = streamingRef.current;
+
+  const showStreamingFallback = useCallback((error: CodeExecutorError) => {
+    suppressedErrorRef.current = error;
+    const lastGood = lastGoodRef.current;
+    setState(lastGood ?? { status: "streaming" });
+  }, []);
+
+  // A held-back error belongs to the code that raised it, so newer code
+  // drops it. Declared first: it has to run before the effects below, which
+  // hold back or report errors for the new code.
+  useEffect(() => {
+    suppressedErrorRef.current = null;
+  }, [compiled]);
+
+  useEffect(() => {
+    if (state.status === "ready") {
+      lastGoodRef.current = state;
+      suppressedErrorRef.current = null;
+    }
+  }, [state]);
+
+  // End of stream: surface the error held back for the final code, once.
+  // A compile error is left to the effect further down, which looks at it
+  // again when the stream ends; this one covers errors from running the code.
+  useEffect(() => {
+    if (midStream || !suppressedErrorRef.current) return;
+    const error = suppressedErrorRef.current;
+    suppressedErrorRef.current = null;
+    if (compiled && "error" in compiled) return;
+    reportError(error, error.kind);
+  }, [midStream, compiled, reportError]);
+
+  /** Instantiate-stage errors: tolerated mid-stream, except security. */
+  const reportRunError = useCallback(
+    (error: unknown, kind: CodeExecutorErrorKind = "runtime") => {
+      const err = toExecutorError(error, kind);
+      if (tolerateInstantiateError(streamingRef.current, err.kind)) {
+        showStreamingFallback(err);
+        return;
+      }
+      reportError(err, err.kind);
+    },
+    [reportError, showStreamingFallback]
   );
 
   // What is being rendered now, which run's tree last committed (and under
@@ -376,9 +492,14 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
 
   useEffect(() => {
     if (compiled && "error" in compiled) {
-      reportError(compiled.error, compiled.error.kind);
+      const { error } = compiled;
+      if (shouldTolerateStreamError(midStream, error.kind)) {
+        showStreamingFallback(error);
+      } else {
+        reportError(error, error.kind);
+      }
     }
-  }, [compiled, reportError]);
+  }, [compiled, reportError, midStream, showStreamingFallback]);
 
   // Open CDN connections early, while the sandbox iframe is still loading.
   useEffect(() => {
@@ -401,7 +522,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     const { project } = compiled;
     const missing = findMissingPackages(project, dependencies);
     if (missing.length > 0 && !autoResolvePackage) {
-      reportError(
+      reportRunError(
         `Module not found: ${missing.join(", ")}. Provide ${
           missing.length > 1 ? "them" : "it"
         } in config.dependencies or enable autoResolvePackage.`,
@@ -435,7 +556,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
           hookGeneration: history.generation,
         });
       } catch (error) {
-        reportError(classifyInstantiateError(error));
+        reportRunError(classifyInstantiateError(error));
       }
     };
 
@@ -446,14 +567,17 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     if (cached && (!tailwind || tailwind.done)) {
       run(cached);
     } else {
-      setState({ status: "loading", fetchingPackages: !cached });
+      // Mid-stream, keep the last good artifact up while packages load.
+      if (!(streamingRef.current && lastGoodRef.current)) {
+        setState({ status: "loading", fetchingPackages: !cached });
+      }
       Promise.all([
         cached ?? resolvePackages(missing, targetWindow),
         tailwind?.ready,
       ]).then(
         ([packages]) => run(packages),
         (error) => {
-          if (!cancelled) reportError(error, "import");
+          if (!cancelled) reportRunError(error, "import");
         }
       );
     }
@@ -470,7 +594,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
     sandboxDocument,
     enableTailwind,
     autoResolvePackage,
-    reportError,
+    reportRunError,
   ]);
 
   const unmountSandboxRoot = useCallback(() => {
@@ -678,7 +802,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
       ) : (
         <pre style={errorTextStyle}>{state.error.message}</pre>
       )}
-      {state.error.kind === "security" && (
+      {state.error.kind === "security" && state.error.bypassable && (
         <button
           onClick={handleBypassSecurity}
           style={bypassButtonStyle}
@@ -691,6 +815,16 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
   );
 
   const isFetchingPackages = state.status === "loading" && state.fetchingPackages;
+
+  const streamingPlaceholder = state.status === "streaming" && (
+    <div className="code-viewer-streaming" style={loadingStyle}>
+      {renderPlaceholder ? (
+        renderPlaceholder()
+      ) : (
+        <p style={{ margin: 0, fontSize: "14px" }}>Generating…</p>
+      )}
+    </div>
+  );
 
   if (sandbox) {
     return (
@@ -729,6 +863,9 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
           >
             {loadingMessage}
           </div>
+        )}
+        {state.status === "streaming" && (
+          <div style={{ position: "absolute", inset: 0 }}>{streamingPlaceholder}</div>
         )}
         {state.status === "error" && (
           <div
@@ -770,6 +907,7 @@ export const CodeExecutor: React.FC<CodeExecutorProps> = ({
           {loadingMessage}
         </div>
       )}
+      {streamingPlaceholder}
       {state.status === "error" && (
         <div
           className={["code-viewer-error", errorClassName].filter(Boolean).join(" ")}
